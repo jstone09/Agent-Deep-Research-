@@ -7,24 +7,67 @@ const BriefIndexEntry = z.object({
   savedAt: z.string(),
 });
 
+type BriefIndexEntry = z.infer<typeof BriefIndexEntry>;
+
+function slugFromPath(path: string): string {
+  return path.replace(/^briefs\//, "").replace(/\.md$/, "");
+}
+
+function briefEntryKey(slug: string): string {
+  return `briefs/entry/${slug}`;
+}
+
+function entryFromMarkdown(
+  slug: string,
+  markdown: string | undefined,
+  mtimeMs: number | undefined,
+): BriefIndexEntry {
+  const title = markdown?.match(/^# (.+)$/m)?.[1] ?? slug;
+  const savedAt =
+    markdown?.match(/^Saved: (.+)$/m)?.[1] ??
+    (mtimeMs ? new Date(mtimeMs).toISOString() : "");
+  return { slug, title, savedAt };
+}
+
 export default defineTool({
   description: "List research briefs saved by this agent.",
   effect: "read",
   inputSchema: z.object({}),
   async execute(_input, ctx) {
-    const raw = await ctx.host.kv.get("briefs/index");
-    const parsed = z.array(BriefIndexEntry).safeParse(raw);
-    if (parsed.success) {
-      return { briefs: parsed.data };
+    const files = await ctx.host.files.list("briefs/", { scope: "deployment" });
+    const rawIndex = await ctx.host.kv.get("briefs/index");
+    const parsedIndex = z.array(BriefIndexEntry).safeParse(rawIndex);
+    const indexBySlug = new Map(
+      (parsedIndex.success ? parsedIndex.data : []).map((entry) => [
+        entry.slug,
+        entry,
+      ]),
+    );
+
+    const briefs: BriefIndexEntry[] = [];
+    for (const file of files) {
+      if (!file.path.endsWith(".md")) {
+        continue;
+      }
+      const slug = slugFromPath(file.path);
+      const stored = BriefIndexEntry.safeParse(
+        await ctx.host.kv.get(briefEntryKey(slug)),
+      );
+      if (stored.success) {
+        briefs.push(stored.data);
+        continue;
+      }
+      const indexed = indexBySlug.get(slug);
+      if (indexed) {
+        briefs.push(indexed);
+        continue;
+      }
+      const markdown = await ctx.host.files.read(file.path, {
+        scope: "deployment",
+      });
+      briefs.push(entryFromMarkdown(slug, markdown, file.mtimeMs));
     }
 
-    const files = await ctx.host.files.list("briefs/", { scope: "deployment" });
-    return {
-      briefs: files.map((file) => ({
-        slug: file.path.replace(/^briefs\//, "").replace(/\.md$/, ""),
-        title: file.path,
-        savedAt: file.mtimeMs ? new Date(file.mtimeMs).toISOString() : "",
-      })),
-    };
+    return { briefs };
   },
 });

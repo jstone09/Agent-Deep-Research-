@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { defineTool } from "@grok/agent-sdk/tools";
 import * as z from "zod/v4";
 
@@ -15,19 +16,20 @@ function slugify(title: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
-  return slug.length > 0 ? slug : "brief";
+  const stem = slug.length > 0 ? slug : "brief";
+  const digest = createHash("sha256")
+    .update(title, "utf8")
+    .digest("hex")
+    .slice(0, 10);
+  return `${stem}-${digest}`;
 }
 
 function briefPath(slug: string): string {
   return `briefs/${slug}.md`;
 }
 
-async function readIndex(
-  get: (key: string) => Promise<unknown>,
-): Promise<BriefIndexEntry[]> {
-  const raw = await get("briefs/index");
-  const parsed = z.array(BriefIndexEntry).safeParse(raw);
-  return parsed.success ? parsed.data : [];
+function briefEntryKey(slug: string): string {
+  return `briefs/entry/${slug}`;
 }
 
 export default defineTool({
@@ -79,12 +81,8 @@ export default defineTool({
       scope: "deployment",
     });
 
-    const index = await readIndex((key) => ctx.host.kv.get(key));
-    const next = [
-      ...index.filter((entry) => entry.slug !== slug),
-      { slug, title, savedAt },
-    ];
-    await ctx.host.kv.put("briefs/index", next);
+    const entry: BriefIndexEntry = { slug, title, savedAt };
+    await ctx.host.kv.put(briefEntryKey(slug), entry);
 
     return { saved: true, slug, title, savedAt };
   },
